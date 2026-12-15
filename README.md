@@ -306,5 +306,4 @@ and `pytest`, and update `CHANGELOG.md`.
 
 ## License
 
-[MIT](LICENSE). The `LICENSE` file names the copyright holder — set it to your
-own name before publishing.
+[MIT](LICENSE) © 2026 Kunran Zhao.
