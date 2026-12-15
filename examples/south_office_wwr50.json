@@ -1,0 +1,53 @@
+{
+  "version": "2.0.0",
+  "rows": 4,
+  "cols": 6,
+  "panel_width": 1.5,
+  "panel_height": 1.5,
+  "orientation": 180.0,
+  "facade": [
+    [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ]
+  ],
+  "shading": {
+    "overhang_depth": 0.6,
+    "fin_depth": 0.0
+  },
+  "derived": {
+    "gross_wall_area_m2": 54.0,
+    "total_aperture_area_m2": 27.0,
+    "window_to_wall_ratio": 0.5,
+    "shading_material_area_m2": 15.273506473629435,
+    "unique_panel_families": 1
+  }
+}
