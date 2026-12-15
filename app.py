@@ -126,6 +126,39 @@ def _current_geometry() -> geo.FacadeGeometry:
     )
 
 
+def _cell_key(r: int, c: int) -> str:
+    """Session-state key for the per-panel aperture selectbox at (r, c)."""
+    return f"cell_{r}_{c}"
+
+
+def _clear_cell_widget_keys() -> None:
+    """Drop all per-cell selectbox keys from session state.
+
+    Stale ``cell_r_c`` keys left behind after a grid resize would otherwise
+    reintroduce old aperture values. Call whenever the facade matrix is
+    replaced wholesale (resize or pattern generation).
+    """
+    for key in [k for k in st.session_state if k.startswith("cell_")]:
+        del st.session_state[key]
+
+
+def _sync_cell_widget_keys() -> None:
+    """Write every facade cell value into its selectbox key.
+
+    The per-panel selectboxes are keyed widgets, so on each rerun Streamlit
+    returns the value stored under ``cell_r_c`` and ignores any ``index``
+    argument. To make a programmatic change to ``st.session_state.facade``
+    (pattern generators, symmetry, resize) actually appear in the editor, the
+    matching widget keys must be updated to the new values. This is done inside
+    button ``on_click`` callbacks, which run before the script reruns and
+    rebuilds the editor.
+    """
+    facade = st.session_state.facade
+    for r in range(st.session_state.rows):
+        for c in range(st.session_state.cols):
+            st.session_state[_cell_key(r, c)] = facade[r][c]
+
+
 def _resize_facade(rows: int, cols: int):
     old = st.session_state.facade
     new = geo.make_facade(rows, cols)
@@ -135,6 +168,59 @@ def _resize_facade(rows: int, cols: int):
     st.session_state.facade = new
     st.session_state.rows = rows
     st.session_state.cols = cols
+    # Remove stale per-cell widget keys so the new grid starts clean; the
+    # editor re-seeds keys from the (possibly carried-over) matrix below.
+    _clear_cell_widget_keys()
+
+
+# ---------------------------------------------------------------------------
+# Pattern-generator callbacks
+# ---------------------------------------------------------------------------
+# Each runs on button click, BEFORE the rerun that redraws the panel editor.
+# They mutate the facade matrix and then sync the per-cell widget keys so the
+# generated pattern is not overwritten by stale selectbox values.
+
+def _on_checker():
+    geo.apply_checker(st.session_state.facade)
+    _sync_cell_widget_keys()
+
+
+def _on_gradient():
+    geo.apply_gradient(st.session_state.facade)
+    _sync_cell_widget_keys()
+
+
+def _on_random():
+    geo.apply_random(st.session_state.facade)
+    _sync_cell_widget_keys()
+
+
+def _on_reset():
+    geo.reset_facade(st.session_state.facade)
+    _sync_cell_widget_keys()
+
+
+def _on_symmetry():
+    geo.apply_symmetry(st.session_state.facade)
+    _sync_cell_widget_keys()
+
+
+def _on_cell_change(r: int, c: int):
+    """Write a single edited selectbox value back into the facade matrix."""
+    st.session_state.facade[r][c] = st.session_state[_cell_key(r, c)]
+
+
+def _on_grid_resize():
+    """Resize the facade when the Rows/Columns inputs change.
+
+    Driven by the keyed ``grid_rows`` / ``grid_cols`` number inputs via
+    on_change, so ``st.session_state.rows`` / ``cols`` never drift out of sync
+    with the widgets (the cause of stale dimension state).
+    """
+    new_rows = int(st.session_state["grid_rows"])
+    new_cols = int(st.session_state["grid_cols"])
+    if new_rows != st.session_state.rows or new_cols != st.session_state.cols:
+        _resize_facade(new_rows, new_cols)
 
 
 _init_state()
@@ -180,10 +266,14 @@ def design_mode():
 
     with right:
         st.subheader("Parameters")
-        rows = st.number_input("Rows", 1, 20, st.session_state.rows)
-        cols = st.number_input("Columns", 1, 20, st.session_state.cols)
-        if rows != st.session_state.rows or cols != st.session_state.cols:
-            _resize_facade(int(rows), int(cols))
+        # Keyed inputs whose on_change resizes the matrix. Seed the keys from
+        # the current dimensions so the widgets and state stay in sync.
+        st.session_state.setdefault("grid_rows", st.session_state.rows)
+        st.session_state.setdefault("grid_cols", st.session_state.cols)
+        st.number_input("Rows", 1, 20, key="grid_rows",
+                        on_change=_on_grid_resize)
+        st.number_input("Columns", 1, 20, key="grid_cols",
+                        on_change=_on_grid_resize)
 
         st.session_state.panel_width = st.number_input(
             "Panel width (m)", 0.1, 10.0, st.session_state.panel_width, 0.1)
@@ -214,17 +304,13 @@ def design_mode():
         st.markdown("**Pattern generators**")
         c1, c2 = st.columns(2)
         with c1:
-            if st.button("Checker"):
-                geo.apply_checker(st.session_state.facade)
-            if st.button("Gradient"):
-                geo.apply_gradient(st.session_state.facade)
+            st.button("Checker", on_click=_on_checker, use_container_width=True)
+            st.button("Gradient", on_click=_on_gradient, use_container_width=True)
         with c2:
-            if st.button("Random"):
-                geo.apply_random(st.session_state.facade)
-            if st.button("Reset"):
-                geo.reset_facade(st.session_state.facade)
-        if st.button("Apply vertical symmetry"):
-            geo.apply_symmetry(st.session_state.facade)
+            st.button("Random", on_click=_on_random, use_container_width=True)
+            st.button("Reset", on_click=_on_reset, use_container_width=True)
+        st.button("Apply vertical symmetry", on_click=_on_symmetry,
+                  use_container_width=True)
 
     with left:
         st.subheader("Panel aperture editor")
@@ -235,12 +321,26 @@ def design_mode():
             cols_ui = st.columns(st.session_state.cols)
             for c in range(st.session_state.cols):
                 with cols_ui[c]:
-                    facade[r][c] = st.selectbox(
+                    # The selectbox is driven entirely by its session-state
+                    # key. Seed the key from the matrix only when it does not
+                    # yet exist; thereafter the key is the source of truth and
+                    # edits flow back into the matrix via the on_change
+                    # callback. We must NOT pass index= here, because that
+                    # would fight the key and let stale values overwrite a
+                    # freshly generated pattern (the original bug).
+                    key = _cell_key(r, c)
+                    if key not in st.session_state:
+                        st.session_state[key] = facade[r][c]
+                    st.selectbox(
                         f"r{r}c{c}", [0, 1, 2, 3],
-                        index=facade[r][c],
-                        key=f"cell_{r}_{c}",
+                        key=key,
+                        on_change=_on_cell_change, args=(r, c),
                         label_visibility="collapsed",
                     )
+                    # Keep the matrix consistent with the widget on every
+                    # rerun (covers the first render and any path that did not
+                    # trigger on_change).
+                    facade[r][c] = st.session_state[key]
 
         g = _current_geometry()
         st.plotly_chart(viz.elevation_figure(g), use_container_width=True)

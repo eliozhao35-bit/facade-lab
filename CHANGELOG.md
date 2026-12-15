@@ -6,6 +6,25 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Design mode: pattern-generator buttons (Checker, Gradient, Random, Reset,
+  Apply vertical symmetry) had no visible effect. The keyed per-panel
+  selectboxes were created with an `index=` argument; on rerun Streamlit
+  returns the stored widget value and ignores `index=`, so the editor loop
+  overwrote the freshly generated matrix with stale selectbox values.
+  Generators now run through `on_click` callbacks that update both the facade
+  matrix and the per-cell widget keys, and the selectboxes are driven purely
+  by their keys (edits flow back via `on_change`).
+- Design mode: changing Rows/Columns could leave the grid dimensions out of
+  sync with the widgets and leave stale per-cell widget state. Rows/Columns
+  are now keyed inputs with an `on_change` resize callback, and resizing
+  clears orphaned `cell_*` keys.
+
+### Added
+- `tests/test_app_design.py`: Streamlit `AppTest` regression tests for every
+  pattern generator, post-pattern individual editing, derived-metric updates,
+  grid-resize state hygiene, and cross-mode design persistence.
+
 ## [2.0.0] — 2026-12-15
 
 First public release of FacadeLab as a standalone open-source project. A
