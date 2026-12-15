@@ -1,0 +1,77 @@
+# ---------------------------------------------------------------------------
+# FacadeLab .gitignore
+# ---------------------------------------------------------------------------
+
+# Byte-compiled / optimized / caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+.python-version
+
+# Packaging / build
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# Test / coverage / type-check caches
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Streamlit runtime secrets (never commit credentials)
+.streamlit/secrets.toml
+
+# ---------------------------------------------------------------------------
+# Data we must not redistribute or that is user-supplied
+# ---------------------------------------------------------------------------
+# Weather files: EPW/TMY datasets are redistributed under provider-specific
+# licenses. Do NOT commit them. Users supply their own at runtime.
+*.epw
+*.stat
+*.ddy
+*.wea
+*.clm
+*.rain
+*.pvsyst
+
+# User exports produced by the app
+*.csv
+!examples/**/*.csv
+facade_*.json
+!examples/**/*.json
+
+# ---------------------------------------------------------------------------
+# Coursework / personal material that must stay out of this repo
+# ---------------------------------------------------------------------------
+ai_prompts/
+time_log
+citations
+video_link
+*.3dm
+*.gh
