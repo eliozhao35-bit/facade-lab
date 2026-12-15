@@ -3,6 +3,8 @@
 **A browser-based tool for parametric façade design and early-stage solar
 performance screening.**
 
+_Version 0.2.0._ See [`CHANGELOG.md`](CHANGELOG.md) for release history.
+
 FacadeLab lets you lay out a panelised building façade, open each panel to a
 chosen aperture size, add overhangs and fins, point the façade at a compass
 direction, and then — using a real weather file — see how much solar radiation

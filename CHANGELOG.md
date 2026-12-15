@@ -52,9 +52,9 @@ all environmental equations and optimization objectives are preserved.
 - All `use_container_width=...` arguments replaced with the supported
   `width="stretch"` form.
 
-## [2.0.0] — 2026-12-15
+## [0.1.0] — 2026-12-15
 
-First public release of FacadeLab as a standalone open-source project. A
+Initial standalone release of FacadeLab as an open-source project. A
 browser-based rebuild and independent extension of the original CMU 15-112
 parametric façade coursework (preserved separately, unmodified).
 

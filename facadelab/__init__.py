@@ -26,4 +26,4 @@ This tool performs SCREENING calculations, not validated building-energy or
 daylight simulation. See ``performance.py`` for the model limitations.
 """
 
-__version__ = "2.0.0"
+__version__ = "0.2.0"
