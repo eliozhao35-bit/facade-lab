@@ -1,0 +1,9 @@
+# Runtime dependencies for FacadeLab.
+# Lower bounds reflect the APIs used; upper bounds guard against known-breaking
+# majors. Streamlit Community Cloud installs these for the deployed app.
+streamlit>=1.30,<2
+numpy>=1.24
+pandas>=2.0
+pvlib>=0.10
+scipy>=1.10
+plotly>=5.18
