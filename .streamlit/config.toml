@@ -1,0 +1,16 @@
+# Restrained, architectural theme: neutral background, dark-slate accent.
+# Committed so the deployed app on Streamlit Community Cloud matches local.
+[theme]
+base = "light"
+primaryColor = "#2f4f4f"
+backgroundColor = "#f5f5f4"
+secondaryBackgroundColor = "#eceae6"
+textColor = "#2b2b2b"
+font = "sans serif"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+# Community Cloud sets the port; keep headless-friendly defaults for local too.
+headless = true
