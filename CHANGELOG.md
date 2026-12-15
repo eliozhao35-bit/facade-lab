@@ -6,24 +6,51 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Fixed
-- Design mode: pattern-generator buttons (Checker, Gradient, Random, Reset,
-  Apply vertical symmetry) had no visible effect. The keyed per-panel
-  selectboxes were created with an `index=` argument; on rerun Streamlit
-  returns the stored widget value and ignores `index=`, so the editor loop
-  overwrote the freshly generated matrix with stale selectbox values.
-  Generators now run through `on_click` callbacks that update both the facade
-  matrix and the per-cell widget keys, and the selectboxes are driven purely
-  by their keys (edits flow back via `on_change`).
-- Design mode: changing Rows/Columns could leave the grid dimensions out of
-  sync with the widgets and leave stale per-cell widget state. Rows/Columns
-  are now keyed inputs with an `on_change` resize callback, and resizing
-  clears orphaned `cell_*` keys.
+## [0.2.0] — 2026-12-16
+
+Architectural visualization, interaction and interface-quality release. The
+computational engine (geometry, climate, performance, optimizer) is unchanged;
+all environmental equations and optimization objectives are preserved.
 
 ### Added
-- `tests/test_app_design.py`: Streamlit `AppTest` regression tests for every
-  pattern generator, post-pattern individual editing, derived-metric updates,
-  grid-resize state hygiene, and cross-mode design persistence.
+- **Interactive clickable elevation** in Design mode: clicking a panel cycles
+  its aperture state (solid → 25% → 50% → 75% → solid), reproducing the
+  original CMU Graphics interaction. Implemented with Streamlit's native
+  Plotly `on_select` events (no third-party component, no CSS/JS hacks).
+- **Authoritative design state** (`facadelab/appstate.py`): a single
+  `DesignState` shared by all modes, with **undo/redo** and UI-independent
+  interaction logic (panel cycling, generators, resize, candidate apply).
+- **Three architectural views**: elevation, orthographic **axonometric**, and
+  interactive **perspective**, plus a **single-panel detail preview** with
+  dimensions. Distinct materials for opaque panels, glazing and shading.
+- **3D camera framing** scaled to facade size so the whole facade is visible on
+  load (previously a fixed eye distance clipped large facades).
+- **Optimize interaction**: select a candidate from the Pareto plot or the
+  table, see its geometry and a **baseline-vs-candidate** comparison, and
+  **Apply to Design** to update the authoritative state (and downstream
+  analysis). Applying reuses the aperture layout, so WWR is preserved.
+- **Meaningful initial façade** (horizontal banding) instead of a blank wall.
+- New tests: `test_appstate.py`, `test_visualization.py`, `test_app_optimize.py`
+  and rewritten `test_app_design.py` covering clicks, undo/redo, views,
+  candidate apply and cross-mode persistence.
+
+### Changed
+- **Layout**: project parameters and weather consolidated into a compact
+  sidebar; the main visualization is prominent; the key metrics (WWR, gross
+  area, aperture area, shading material, panel families) sit in a strip beside
+  the visualization; methodology moved into a collapsed expander. Reduced
+  vertical scrolling.
+- Design editing moved from a matrix of dropdowns to the clickable elevation;
+  generators/undo/redo are a compact toolbar.
+
+### Fixed (carried from the prior unreleased fix)
+- Pattern generators that appeared to do nothing, and stale grid-dimension
+  state on resize, are resolved by the new `DesignState` model (the earlier
+  keyed-selectbox `index=` overwrite no longer exists).
+
+### Migrated
+- All `use_container_width=...` arguments replaced with the supported
+  `width="stretch"` form.
 
 ## [2.0.0] — 2026-12-15
 

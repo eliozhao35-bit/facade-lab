@@ -1,11 +1,18 @@
-"""FacadeLab 2.0 - Streamlit application.
+"""FacadeLab - Streamlit application (v0.2).
 
 Browser-based parametric facade design and environmental-performance screening.
 Three modes: Design, Analyze, Optimize.
 
-This file is the UI layer only. All computation lives in the ``facadelab``
-package (geometry, climate, performance, optimizer, visualization), which is
-UI-independent and unit tested.
+This file is the UI layer only. All computation and the authoritative design
+state live in the ``facadelab`` package (geometry, climate, performance,
+optimizer, visualization, appstate), which is UI-independent and unit tested.
+
+Design workspace
+----------------
+The facade is edited by clicking panels directly on an interactive Plotly
+elevation (Streamlit ``on_select`` events), reproducing the original
+click-to-cycle interaction. A single ``appstate.DesignState`` in session state
+is the one authoritative design shared by every mode, with undo/redo.
 
 Run:
     streamlit run app.py
@@ -23,24 +30,25 @@ import json
 import pandas as pd
 import streamlit as st
 
+from facadelab import appstate as astate
 from facadelab import climate as clim
 from facadelab import geometry as geo
 from facadelab import optimizer as opt
 from facadelab import performance as perf
 from facadelab import visualization as viz
 
-st.set_page_config(page_title="FacadeLab 2.0", layout="wide",
+st.set_page_config(page_title="FacadeLab", layout="wide",
                    initial_sidebar_state="expanded")
 
-# ---------------------------------------------------------------------------
-# Light architectural styling
-# ---------------------------------------------------------------------------
 st.markdown(
     """
     <style>
       .stApp { background-color: #f5f5f4; }
-      h1, h2, h3 { color: #2f4f4f; font-family: Helvetica, Arial, sans-serif; }
-      .metric-note { color: #777; font-size: 0.8rem; }
+      h1, h2, h3, h4 { color: #2f4f4f;
+                       font-family: Helvetica, Arial, sans-serif; }
+      section[data-testid="stSidebar"] { background-color: #eceae6; }
+      div[data-testid="stMetricValue"] { color: #2f4f4f; }
+      .block-container { padding-top: 2.2rem; padding-bottom: 2rem; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -58,10 +66,6 @@ def _parse_epw_cached(content: str, name: str) -> clim.WeatherData:
 @st.cache_data(show_spinner=True)
 def _radiation_cached(config: dict, epw_content: str, epw_name: str,
                       shgc: float) -> dict:
-    """Run facade_radiation on a serialisable config and return plain data.
-
-    Cached on the design config + EPW text + SHGC so repeated views are cheap.
-    """
     g = geo.FacadeGeometry.from_dict(config)
     w = _parse_epw_cached(epw_content, epw_name)
     res = perf.facade_radiation(g, w, shgc=shgc)
@@ -87,416 +91,493 @@ def _radiation_cached(config: dict, epw_content: str, epw_name: str,
 @st.cache_data(show_spinner=True)
 def _sweep_cached(config: dict, epw_content: str, epw_name: str, shgc: float,
                   max_depth: float, max_material: float,
-                  max_families: int) -> dict:
+                  max_families: int):
     g = geo.FacadeGeometry.from_dict(config)
     w = _parse_epw_cached(epw_content, epw_name)
-    res = opt.sweep_shading(
-        g, w, shgc=shgc,
-        max_shading_depth=max_depth,
-        max_total_material=max_material,
-        max_unique_families=max_families,
-    )
-    return res  # OptimizationResult is picklable (dataclasses of floats)
-
-
-# ---------------------------------------------------------------------------
-# Session state
-# ---------------------------------------------------------------------------
-def _init_state():
-    if "facade" not in st.session_state:
-        st.session_state.rows = 4
-        st.session_state.cols = 6
-        st.session_state.facade = geo.make_facade(4, 6)
-        st.session_state.panel_width = 1.5
-        st.session_state.panel_height = 1.5
-        st.session_state.orientation = 180.0
-        st.session_state.overhang = 0.0
-        st.session_state.fin = 0.0
-
-
-def _current_geometry() -> geo.FacadeGeometry:
-    return geo.FacadeGeometry(
-        rows=st.session_state.rows,
-        cols=st.session_state.cols,
-        panel_width=st.session_state.panel_width,
-        panel_height=st.session_state.panel_height,
-        orientation=st.session_state.orientation,
-        facade=[list(r) for r in st.session_state.facade],
-        shading=geo.ShadingDevice(st.session_state.overhang, st.session_state.fin),
+    return opt.sweep_shading(
+        g, w, shgc=shgc, max_shading_depth=max_depth,
+        max_total_material=max_material, max_unique_families=max_families,
     )
 
 
-def _cell_key(r: int, c: int) -> str:
-    """Session-state key for the per-panel aperture selectbox at (r, c)."""
-    return f"cell_{r}_{c}"
-
-
-def _clear_cell_widget_keys() -> None:
-    """Drop all per-cell selectbox keys from session state.
-
-    Stale ``cell_r_c`` keys left behind after a grid resize would otherwise
-    reintroduce old aperture values. Call whenever the facade matrix is
-    replaced wholesale (resize or pattern generation).
-    """
-    for key in [k for k in st.session_state if k.startswith("cell_")]:
-        del st.session_state[key]
-
-
-def _sync_cell_widget_keys() -> None:
-    """Write every facade cell value into its selectbox key.
-
-    The per-panel selectboxes are keyed widgets, so on each rerun Streamlit
-    returns the value stored under ``cell_r_c`` and ignores any ``index``
-    argument. To make a programmatic change to ``st.session_state.facade``
-    (pattern generators, symmetry, resize) actually appear in the editor, the
-    matching widget keys must be updated to the new values. This is done inside
-    button ``on_click`` callbacks, which run before the script reruns and
-    rebuilds the editor.
-    """
-    facade = st.session_state.facade
-    for r in range(st.session_state.rows):
-        for c in range(st.session_state.cols):
-            st.session_state[_cell_key(r, c)] = facade[r][c]
-
-
-def _resize_facade(rows: int, cols: int):
-    old = st.session_state.facade
-    new = geo.make_facade(rows, cols)
-    for r in range(min(rows, len(old))):
-        for c in range(min(cols, len(old[0]))):
-            new[r][c] = old[r][c]
-    st.session_state.facade = new
-    st.session_state.rows = rows
-    st.session_state.cols = cols
-    # Remove stale per-cell widget keys so the new grid starts clean; the
-    # editor re-seeds keys from the (possibly carried-over) matrix below.
-    _clear_cell_widget_keys()
+# ---------------------------------------------------------------------------
+# Authoritative design state
+# ---------------------------------------------------------------------------
+def _state() -> astate.DesignState:
+    if "design" not in st.session_state:
+        st.session_state.design = astate.DesignState.new()
+    return st.session_state.design
 
 
 # ---------------------------------------------------------------------------
-# Pattern-generator callbacks
+# Design-mode callbacks (run before rerun)
 # ---------------------------------------------------------------------------
-# Each runs on button click, BEFORE the rerun that redraws the panel editor.
-# They mutate the facade matrix and then sync the per-cell widget keys so the
-# generated pattern is not overwritten by stale selectbox values.
-
-def _on_checker():
-    geo.apply_checker(st.session_state.facade)
-    _sync_cell_widget_keys()
+def _cb_checker():
+    _state().apply_checker()
 
 
-def _on_gradient():
-    geo.apply_gradient(st.session_state.facade)
-    _sync_cell_widget_keys()
+def _cb_gradient():
+    _state().apply_gradient()
 
 
-def _on_random():
-    geo.apply_random(st.session_state.facade)
-    _sync_cell_widget_keys()
+def _cb_random():
+    _state().apply_random()
 
 
-def _on_reset():
-    geo.reset_facade(st.session_state.facade)
-    _sync_cell_widget_keys()
+def _cb_reset():
+    _state().reset_panels()
 
 
-def _on_symmetry():
-    geo.apply_symmetry(st.session_state.facade)
-    _sync_cell_widget_keys()
+def _cb_symmetry():
+    _state().apply_symmetry()
 
 
-def _on_cell_change(r: int, c: int):
-    """Write a single edited selectbox value back into the facade matrix."""
-    st.session_state.facade[r][c] = st.session_state[_cell_key(r, c)]
+def _cb_undo():
+    _state().undo()
 
 
-def _on_grid_resize():
-    """Resize the facade when the Rows/Columns inputs change.
+def _cb_redo():
+    _state().redo()
 
-    Driven by the keyed ``grid_rows`` / ``grid_cols`` number inputs via
-    on_change, so ``st.session_state.rows`` / ``cols`` never drift out of sync
-    with the widgets (the cause of stale dimension state).
+
+def _cb_grid_resize():
+    _state().resize(int(st.session_state["grid_rows"]),
+                    int(st.session_state["grid_cols"]))
+
+
+def _cb_panel_dims():
+    _state().set_dimensions(float(st.session_state["panel_width"]),
+                            float(st.session_state["panel_height"]))
+
+
+def _cb_orientation():
+    label = st.session_state["orientation_label"]
+    omap = {"South (180°)": 180.0, "North (0°)": 0.0,
+            "East (90°)": 90.0, "West (270°)": 270.0}
+    if label == "Custom":
+        _state().set_orientation(float(st.session_state["orientation_custom"]))
+    else:
+        _state().set_orientation(omap[label])
+
+
+def _cb_shading():
+    _state().set_shading(float(st.session_state["overhang"]),
+                         float(st.session_state["fin"]))
+
+
+def _handle_elevation_click(event) -> None:
+    """Map an elevation ``on_select`` event to a panel cycle.
+
+    ``event`` is the dict Streamlit returns from ``st.plotly_chart`` with
+    ``on_select``. The clicked marker carries ``customdata=[row, col, state]``.
+    Cycling is applied once per distinct click (guarded by a token) so a rerun
+    that re-delivers the same selection does not cycle repeatedly.
     """
-    new_rows = int(st.session_state["grid_rows"])
-    new_cols = int(st.session_state["grid_cols"])
-    if new_rows != st.session_state.rows or new_cols != st.session_state.cols:
-        _resize_facade(new_rows, new_cols)
+    if not event:
+        return
+    sel = event.get("selection", {})
+    points = sel.get("points", [])
+    if not points:
+        return
+    cd = points[0].get("customdata")
+    if not cd:
+        return
+    row, col = int(cd[0]), int(cd[1])
+    token = (row, col, len(points), st.session_state.get("_click_seq", 0))
+    if st.session_state.get("_last_click_token") == token:
+        return
+    st.session_state["_last_click_token"] = token
+    st.session_state["_click_seq"] = st.session_state.get("_click_seq", 0) + 1
+    _state().cycle_panel(row, col)
 
 
-_init_state()
+# ---------------------------------------------------------------------------
+# Sidebar: compact project parameters + weather
+# ---------------------------------------------------------------------------
+def _sidebar():
+    s = _state()
+    g = s.geometry()
+    sb = st.sidebar
+    sb.title("FacadeLab")
+    sb.caption("Parametric façade design & solar screening")
 
-st.title("FacadeLab 2.0")
-st.caption("Parametric facade design and environmental performance screening — "
-           "an independent extension of the original CMU 15-112 project.")
+    mode = sb.radio("Mode", ["Design", "Analyze", "Optimize"],
+                    horizontal=True)
 
-mode = st.sidebar.radio("Mode", ["Design", "Analyze", "Optimize"])
+    sb.markdown("---")
+    sb.subheader("Geometry")
+    st.session_state.setdefault("grid_rows", g.rows)
+    st.session_state.setdefault("grid_cols", g.cols)
+    c1, c2 = sb.columns(2)
+    with c1:
+        st.number_input("Rows", 1, 20, key="grid_rows",
+                        on_change=_cb_grid_resize)
+    with c2:
+        st.number_input("Columns", 1, 20, key="grid_cols",
+                        on_change=_cb_grid_resize)
 
-# EPW upload lives in the sidebar so it is shared by all modes.
-st.sidebar.markdown("---")
-st.sidebar.subheader("Weather (EPW)")
-epw_file = st.sidebar.file_uploader("Import EPW weather file", type=["epw"])
-epw_content = None
-epw_name = None
-weather = None
-if epw_file is not None:
-    epw_content = epw_file.getvalue().decode("latin-1")
-    epw_name = epw_file.name
-    try:
-        weather = _parse_epw_cached(epw_content, epw_name)
-        loc = weather.location
-        st.sidebar.success(
-            f"{loc.city}, {loc.country}\n\n"
-            f"lat {loc.latitude:.3f}, lon {loc.longitude:.3f}, "
-            f"tz {loc.timezone:+.0f}, elev {loc.elevation:.0f} m"
-        )
-    except Exception as e:  # noqa: BLE001
-        st.sidebar.error(f"Could not parse EPW: {e}")
-        weather = None
-else:
-    st.sidebar.info("No EPW loaded. Analyze and Optimize need weather data; "
-                    "no results are synthesised without it.")
+    st.session_state.setdefault("panel_width", g.panel_width)
+    st.session_state.setdefault("panel_height", g.panel_height)
+    c3, c4 = sb.columns(2)
+    with c3:
+        st.number_input("Panel W (m)", 0.1, 10.0, key="panel_width",
+                        step=0.1, on_change=_cb_panel_dims)
+    with c4:
+        st.number_input("Panel H (m)", 0.1, 10.0, key="panel_height",
+                        step=0.1, on_change=_cb_panel_dims)
+
+    labels = ["South (180°)", "North (0°)", "East (90°)", "West (270°)",
+              "Custom"]
+    rev = {180.0: 0, 0.0: 1, 90.0: 2, 270.0: 3}
+    st.session_state.setdefault("orientation_label",
+                                labels[rev.get(g.orientation, 4)])
+    sb.selectbox("Orientation", labels, key="orientation_label",
+                 on_change=_cb_orientation)
+    if st.session_state["orientation_label"] == "Custom":
+        st.session_state.setdefault("orientation_custom", g.orientation)
+        sb.number_input("Azimuth (° from N)", 0.0, 359.9,
+                        key="orientation_custom", step=1.0,
+                        on_change=_cb_orientation)
+
+    sb.subheader("Shading devices")
+    st.session_state.setdefault("overhang", g.shading.overhang_depth)
+    st.session_state.setdefault("fin", g.shading.fin_depth)
+    sb.slider("Overhang depth (m)", 0.0, 2.0, key="overhang", step=0.05,
+              on_change=_cb_shading)
+    sb.slider("Fin depth (m)", 0.0, 2.0, key="fin", step=0.05,
+              on_change=_cb_shading)
+
+    sb.markdown("---")
+    sb.subheader("Weather (EPW)")
+    epw_file = sb.file_uploader("Import EPW weather file", type=["epw"])
+    epw_content = epw_name = None
+    weather = None
+    if epw_file is not None:
+        epw_content = epw_file.getvalue().decode("latin-1")
+        epw_name = epw_file.name
+        try:
+            weather = _parse_epw_cached(epw_content, epw_name)
+            loc = weather.location
+            sb.success(f"{loc.city}, {loc.country}\n\n"
+                       f"lat {loc.latitude:.3f}, lon {loc.longitude:.3f}, "
+                       f"tz {loc.timezone:+.0f}, elev {loc.elevation:.0f} m")
+        except Exception as e:  # noqa: BLE001
+            sb.error(f"Could not parse EPW: {e}")
+            weather = None
+    else:
+        sb.info("No EPW loaded. Analyze and Optimize need weather data; "
+                "no results are synthesised without it.")
+
+    return mode, weather, epw_content, epw_name
+
+
+# ---------------------------------------------------------------------------
+# Metrics strip (shown near the visualization)
+# ---------------------------------------------------------------------------
+def _metrics_strip(g: geo.FacadeGeometry):
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("WWR", f"{g.window_to_wall_ratio() * 100:.1f}%")
+    m2.metric("Gross area", f"{g.gross_wall_area:.1f} m²")
+    m3.metric("Aperture area", f"{g.total_aperture_area:.2f} m²")
+    m4.metric("Shading material", f"{g.shading_material_area():.2f} m²")
+    m5.metric("Panel families", f"{g.unique_panel_families()}")
 
 
 # ---------------------------------------------------------------------------
 # DESIGN MODE
 # ---------------------------------------------------------------------------
 def design_mode():
-    st.header("Design")
-    left, right = st.columns([2, 1], gap="large")
+    s = _state()
 
-    with right:
-        st.subheader("Parameters")
-        # Keyed inputs whose on_change resizes the matrix. Seed the keys from
-        # the current dimensions so the widgets and state stay in sync.
-        st.session_state.setdefault("grid_rows", st.session_state.rows)
-        st.session_state.setdefault("grid_cols", st.session_state.cols)
-        st.number_input("Rows", 1, 20, key="grid_rows",
-                        on_change=_on_grid_resize)
-        st.number_input("Columns", 1, 20, key="grid_cols",
-                        on_change=_on_grid_resize)
+    # Process any pending elevation click BEFORE drawing the toolbar, so the
+    # undo/redo button disabled-states reflect the post-click history in the
+    # same run. The event is stored by the keyed plotly_chart below under
+    # "elevation"; dedup guards against re-cycling on plain reruns.
+    _handle_elevation_click(st.session_state.get("elevation"))
 
-        st.session_state.panel_width = st.number_input(
-            "Panel width (m)", 0.1, 10.0, st.session_state.panel_width, 0.1)
-        st.session_state.panel_height = st.number_input(
-            "Panel height (m)", 0.1, 10.0, st.session_state.panel_height, 0.1)
+    g = s.geometry()
 
-        orient_label = st.selectbox(
-            "Orientation (facade normal)",
-            ["South (180°)", "North (0°)", "East (90°)", "West (270°)",
-             "Custom"],
-            index=0,
-        )
-        orient_map = {"South (180°)": 180.0, "North (0°)": 0.0,
-                      "East (90°)": 90.0, "West (270°)": 270.0}
-        if orient_label == "Custom":
-            st.session_state.orientation = st.number_input(
-                "Custom azimuth (° clockwise from N)", 0.0, 359.9,
-                st.session_state.orientation, 1.0)
-        else:
-            st.session_state.orientation = orient_map[orient_label]
+    # Toolbar: generators + undo/redo.
+    st.subheader("Design workspace")
+    t = st.columns([1, 1, 1, 1, 1, 1, 1, 2])
+    t[0].button("Checker", on_click=_cb_checker, width="stretch")
+    t[1].button("Gradient", on_click=_cb_gradient, width="stretch")
+    t[2].button("Random", on_click=_cb_random, width="stretch")
+    t[3].button("Symmetry", on_click=_cb_symmetry, width="stretch")
+    t[4].button("Reset", on_click=_cb_reset, width="stretch")
+    t[5].button("↩ Undo", on_click=_cb_undo, disabled=not s.can_undo,
+                width="stretch")
+    t[6].button("↪ Redo", on_click=_cb_redo, disabled=not s.can_redo,
+                width="stretch")
 
-        st.markdown("**Shading devices**")
-        st.session_state.overhang = st.slider(
-            "Overhang depth (m)", 0.0, 2.0, st.session_state.overhang, 0.05)
-        st.session_state.fin = st.slider(
-            "Fin depth (m)", 0.0, 2.0, st.session_state.fin, 0.05)
+    _metrics_strip(g)
 
-        st.markdown("**Pattern generators**")
-        c1, c2 = st.columns(2)
-        with c1:
-            st.button("Checker", on_click=_on_checker, use_container_width=True)
-            st.button("Gradient", on_click=_on_gradient, use_container_width=True)
-        with c2:
-            st.button("Random", on_click=_on_random, use_container_width=True)
-            st.button("Reset", on_click=_on_reset, use_container_width=True)
-        st.button("Apply vertical symmetry", on_click=_on_symmetry,
-                  use_container_width=True)
+    left, right = st.columns([3, 2], gap="large")
 
     with left:
-        st.subheader("Panel aperture editor")
-        st.caption("Each selector sets a panel's aperture state "
-                   "(0 solid → 3 most open). Row 0 is the top row.")
-        facade = st.session_state.facade
-        for r in range(st.session_state.rows):
-            cols_ui = st.columns(st.session_state.cols)
-            for c in range(st.session_state.cols):
-                with cols_ui[c]:
-                    # The selectbox is driven entirely by its session-state
-                    # key. Seed the key from the matrix only when it does not
-                    # yet exist; thereafter the key is the source of truth and
-                    # edits flow back into the matrix via the on_change
-                    # callback. We must NOT pass index= here, because that
-                    # would fight the key and let stale values overwrite a
-                    # freshly generated pattern (the original bug).
-                    key = _cell_key(r, c)
-                    if key not in st.session_state:
-                        st.session_state[key] = facade[r][c]
-                    st.selectbox(
-                        f"r{r}c{c}", [0, 1, 2, 3],
-                        key=key,
-                        on_change=_on_cell_change, args=(r, c),
-                        label_visibility="collapsed",
-                    )
-                    # Keep the matrix consistent with the widget on every
-                    # rerun (covers the first render and any path that did not
-                    # trigger on_change).
-                    facade[r][c] = st.session_state[key]
+        # Interactive, clickable elevation. The on_select event is stored under
+        # key "elevation" and processed at the top of design_mode() on the next
+        # rerun (which on_select="rerun" triggers immediately after a click).
+        st.plotly_chart(
+            viz.elevation_figure(g), width="stretch",
+            on_select="rerun", selection_mode="points", key="elevation",
+        )
+        st.caption("Click a panel to cycle its aperture state "
+                   "(solid → 25% → 50% → 75% → solid). Row 0 is the top row.")
 
-        g = _current_geometry()
-        st.plotly_chart(viz.elevation_figure(g), use_container_width=True)
-        st.plotly_chart(viz.facade_3d_figure(g), use_container_width=True)
+    with right:
+        view = st.radio("View", ["Perspective", "Axonometric", "Panel detail"],
+                        horizontal=True, key="design_view")
+        if view == "Perspective":
+            st.plotly_chart(viz.facade_3d_figure(g), width="stretch")
+        elif view == "Axonometric":
+            st.plotly_chart(viz.facade_axonometric_figure(g), width="stretch")
+        else:
+            pc1, pc2 = st.columns(2)
+            with pc1:
+                pr = st.number_input("Row", 0, g.rows - 1, 0, key="preview_row")
+            with pc2:
+                pcl = st.number_input("Col", 0, g.cols - 1, 0,
+                                      key="preview_col")
+            st.plotly_chart(
+                viz.panel_preview_figure(g, int(pr), int(pcl)),
+                width="stretch")
 
-    g = _current_geometry()
-    st.markdown("---")
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Actual WWR", f"{g.window_to_wall_ratio()*100:.1f}%")
-    m2.metric("Gross wall area", f"{g.gross_wall_area:.1f} m²")
-    m3.metric("Total aperture area", f"{g.total_aperture_area:.2f} m²")
-    m4.metric("Shading material", f"{g.shading_material_area():.2f} m²")
-    st.caption("WWR is computed from real geometric opening areas "
-               "(Σ aperture area ÷ gross wall area), not an averaged index.")
-
-    # JSON config export.
     st.download_button(
-        "Export design (JSON)",
-        data=json.dumps(g.to_dict(), indent=2),
-        file_name="facade_design.json",
-        mime="application/json",
-    )
+        "Export design (JSON)", data=json.dumps(g.to_dict(), indent=2),
+        file_name="facade_design.json", mime="application/json")
+
+    _model_disclaimer()
 
 
 # ---------------------------------------------------------------------------
 # ANALYZE MODE
 # ---------------------------------------------------------------------------
-def analyze_mode():
-    st.header("Analyze")
-    _model_disclaimer()
+def analyze_mode(weather, epw_content, epw_name):
+    g = _state().geometry()
+    st.subheader("Analyze")
+    _metrics_strip(g)
 
     if weather is None:
         st.warning("Import an EPW weather file in the sidebar to run analysis. "
                    "No results are produced without real climate data.")
+        _model_disclaimer()
         return
 
     shgc = st.slider("Glazing SHGC", 0.05, 0.95, 0.40, 0.05,
                      help="Solar heat gain coefficient of the glazing.")
-
-    g = _current_geometry()
     out = _radiation_cached(g.to_dict(), epw_content, epw_name, shgc)
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Annual incident", f"{out['annual_incident_kwh_m2']:.0f} kWh/m²")
-    c2.metric("Annual transmitted",
-              f"{out['annual_transmitted_kwh_m2']:.0f} kWh/m²")
-    c3.metric("Summer incident", f"{out['summer_incident_kwh_m2']:.0f} kWh/m²")
-    c4.metric("Winter incident", f"{out['winter_incident_kwh_m2']:.0f} kWh/m²")
+    left, right = st.columns([3, 2], gap="large")
+    with left:
+        mi = pd.Series(out["monthly_incident"])
+        mt = pd.Series(out["monthly_transmitted"])
+        st.plotly_chart(viz.monthly_radiation_figure(mi, mt), width="stretch")
+    with right:
+        c1, c2 = st.columns(2)
+        c1.metric("Annual incident",
+                  f"{out['annual_incident_kwh_m2']:.0f} kWh/m²")
+        c2.metric("Annual transmitted",
+                  f"{out['annual_transmitted_kwh_m2']:.0f} kWh/m²")
+        c3, c4 = st.columns(2)
+        c3.metric("Summer incident",
+                  f"{out['summer_incident_kwh_m2']:.0f} kWh/m²")
+        c4.metric("Winter incident",
+                  f"{out['winter_incident_kwh_m2']:.0f} kWh/m²")
+        c5, c6 = st.columns(2)
+        c5.metric("Facade transmitted",
+                  f"{out['annual_transmitted_kwh']:.0f} kWh")
+        c6.metric("Mean beam shading",
+                  f"{out['mean_beam_shading_fraction'] * 100:.0f}%")
+        st.caption(f"Ground albedo used: {out['albedo']:.2f} · "
+                   f"orientation azimuth {out['surface_azimuth']:.0f}°")
 
-    c5, c6, c7 = st.columns(3)
-    c5.metric("Facade transmitted (total)",
-              f"{out['annual_transmitted_kwh']:.0f} kWh")
-    c6.metric("Mean beam shading",
-              f"{out['mean_beam_shading_fraction']*100:.0f}%")
-    c7.metric("Ground albedo used", f"{out['albedo']:.2f}")
-
-    mi = pd.Series(out["monthly_incident"])
-    mt = pd.Series(out["monthly_transmitted"])
-    st.plotly_chart(viz.monthly_radiation_figure(mi, mt),
-                    use_container_width=True)
-
-    # CSV export of monthly summary + hourly series.
     monthly_df = pd.DataFrame({
         "month": list(range(1, 13)),
-        "incident_kwh_m2": [mi.get(m, 0.0) for m in range(1, 13)],
-        "transmitted_kwh_m2": [mt.get(m, 0.0) for m in range(1, 13)],
+        "incident_kwh_m2": [pd.Series(out["monthly_incident"]).get(m, 0.0)
+                            for m in range(1, 13)],
+        "transmitted_kwh_m2": [pd.Series(out["monthly_transmitted"]).get(m, 0.0)
+                               for m in range(1, 13)],
     })
-    st.download_button("Export monthly results (CSV)",
-                       monthly_df.to_csv(index=False),
-                       file_name="facade_monthly.csv", mime="text/csv")
-    st.download_button("Export hourly results (CSV)",
-                       out["hourly_csv"],
-                       file_name="facade_hourly.csv", mime="text/csv")
+    d1, d2 = st.columns(2)
+    d1.download_button("Export monthly (CSV)", monthly_df.to_csv(index=False),
+                       file_name="facade_monthly.csv", mime="text/csv",
+                       width="stretch")
+    d2.download_button("Export hourly (CSV)", out["hourly_csv"],
+                       file_name="facade_hourly.csv", mime="text/csv",
+                       width="stretch")
+    _model_disclaimer()
 
 
 # ---------------------------------------------------------------------------
 # OPTIMIZE MODE
 # ---------------------------------------------------------------------------
-def optimize_mode():
-    st.header("Optimize")
-    _model_disclaimer()
+def optimize_mode(weather, epw_content, epw_name):
+    s = _state()
+    g = s.geometry()
+    st.subheader("Optimize")
+    _metrics_strip(g)
 
+    existing = st.session_state.get("opt_result")
     if weather is None:
-        st.warning("Import an EPW weather file in the sidebar to optimize. "
-                   "No results are produced without real climate data.")
+        if existing is None:
+            st.warning("Import an EPW weather file in the sidebar to optimize. "
+                       "No results are produced without real climate data.")
+            _model_disclaimer()
+            return
+        # A sweep was already run this session: no new sweep without weather,
+        # but the user may still review, compare and apply existing candidates.
+        st.warning("No EPW currently loaded. Showing the last sweep's results; "
+                   "re-import weather to run a new sweep. (No results are "
+                   "synthesised.)")
+        _optimize_results(s, g, existing)
+        _model_disclaimer()
         return
 
-    g = _current_geometry()
     st.caption(f"Baseline is the current design at WWR "
-               f"{g.window_to_wall_ratio()*100:.1f}%. All candidates reuse the "
-               f"same aperture layout, so WWR is identical across the sweep.")
+               f"{g.window_to_wall_ratio() * 100:.1f}%. All candidates reuse "
+               f"the same aperture layout, so WWR is identical across the "
+               f"sweep.")
 
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3, c4, c5 = st.columns([1, 1, 1, 1, 1])
     with c1:
         shgc = st.slider("SHGC", 0.05, 0.95, 0.40, 0.05)
     with c2:
-        max_depth = st.slider("Max shading depth (m)", 0.1, 2.0, 1.0, 0.1)
+        max_depth = st.slider("Max depth (m)", 0.1, 2.0, 1.0, 0.1)
     with c3:
-        max_material = st.number_input("Max total material (m²)", 0.0,
-                                       10000.0, 1000.0, 10.0)
+        max_material = st.number_input("Max material (m²)", 0.0, 10000.0,
+                                       1000.0, 10.0)
     with c4:
-        max_families = st.number_input("Max unique panel families", 1, 4, 4)
+        max_families = st.number_input("Max families", 1, 4, 4)
+    with c5:
+        st.write("")
+        run = st.button("Run sweep", width="stretch")
 
-    if st.button("Run deterministic sweep"):
-        result = _sweep_cached(g.to_dict(), epw_content, epw_name, shgc,
-                               max_depth, float(max_material), int(max_families))
-        st.session_state["opt_result"] = result
+    if run:
+        st.session_state["opt_result"] = _sweep_cached(
+            g.to_dict(), epw_content, epw_name, shgc, max_depth,
+            float(max_material), int(max_families))
+        st.session_state.pop("opt_selected", None)
 
     result = st.session_state.get("opt_result")
     if result is None:
         st.info("Set constraints and run the sweep.")
+        _model_disclaimer()
         return
 
-    ok = opt.verify_equivalent_wwr(result)
-    if ok:
+    _optimize_results(s, g, result)
+    _model_disclaimer()
+
+
+def _optimize_results(s, g, result):
+    """Render Pareto plot, candidate table, selection, comparison and apply.
+
+    Shared by the normal (weather-loaded) path and the review-only path so a
+    user can inspect and apply an existing sweep even if the EPW upload state
+    has reset.
+    """
+    if opt.verify_equivalent_wwr(result):
         st.success("Equivalent-WWR constraint satisfied: baseline and all "
-                   f"candidates share WWR {result.target_wwr*100:.1f}%.")
+                   f"candidates share WWR {result.target_wwr * 100:.1f}%.")
     else:
         st.error("WWR constraint violated across candidates.")
 
-    st.plotly_chart(viz.pareto_figure(result), use_container_width=True)
+    selected = st.session_state.get("opt_selected")
 
-    rows = []
-    for c in result.candidates:
-        rows.append({
-            "overhang_m": round(c.overhang_depth, 3),
-            "fin_m": round(c.fin_depth, 3),
-            "transmitted_kwh_m2": round(c.transmitted_kwh_m2, 2),
-            "shading_material_m2": round(c.shading_material_m2, 3),
-            "mean_beam_shading_%": round(c.mean_shading_fraction * 100, 1),
-            "wwr_%": round(c.wwr * 100, 2),
-            "pareto": c.pareto,
-        })
-    df = pd.DataFrame(rows).sort_values("transmitted_kwh_m2")
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    left, right = st.columns([3, 2], gap="large")
+    with left:
+        event = st.plotly_chart(
+            viz.pareto_figure(result, selected_index=selected),
+            width="stretch", on_select="rerun", selection_mode="points",
+            key="pareto")
+        # Map a Pareto click to a selected candidate index.
+        if event:
+            pts = event.get("selection", {}).get("points", [])
+            if pts and pts[0].get("customdata"):
+                st.session_state["opt_selected"] = int(pts[0]["customdata"][0])
+                selected = st.session_state["opt_selected"]
 
-    b = result.baseline
-    st.markdown(
-        f"**Baseline (current design):** transmitted "
-        f"{b.transmitted_kwh_m2:.1f} kWh/m², shading material "
-        f"{b.shading_material_m2:.2f} m²."
-    )
-    best = min(result.pareto_candidates,
-               key=lambda c: c.transmitted_kwh_m2, default=None)
-    if best is not None:
-        reduction = b.transmitted_kwh_m2 - best.transmitted_kwh_m2
-        st.markdown(
-            f"**Lowest-gain Pareto option:** overhang {best.overhang_depth:.2f} m, "
-            f"fin {best.fin_depth:.2f} m → transmitted "
-            f"{best.transmitted_kwh_m2:.1f} kWh/m² "
-            f"({reduction:.1f} kWh/m² below baseline) using "
-            f"{best.shading_material_m2:.2f} m² of shading material."
+        rows = []
+        for i, c in enumerate(result.candidates):
+            rows.append({
+                "idx": i,
+                "overhang_m": round(c.overhang_depth, 3),
+                "fin_m": round(c.fin_depth, 3),
+                "transmitted_kwh_m2": round(c.transmitted_kwh_m2, 2),
+                "shading_material_m2": round(c.shading_material_m2, 3),
+                "mean_beam_shading_%": round(c.mean_shading_fraction * 100, 1),
+                "wwr_%": round(c.wwr * 100, 2),
+                "pareto": c.pareto,
+            })
+        df = pd.DataFrame(rows).sort_values("transmitted_kwh_m2")
+        st.dataframe(df, width="stretch", hide_index=True)
+
+    with right:
+        st.markdown("**Select a candidate**")
+        idx_options = list(range(len(result.candidates)))
+        sel_idx = st.selectbox(
+            "Candidate index (click a Pareto point or choose here)",
+            idx_options,
+            index=(selected if selected is not None else 0),
+            key="opt_select_box",
         )
+        st.session_state["opt_selected"] = sel_idx
+        selected = sel_idx
 
-    st.download_button("Export candidates (CSV)", df.to_csv(index=False),
+        cand = result.candidates[selected]
+        base = result.baseline
+
+        # Preview the candidate's facade geometry (same layout, its shading).
+        cand_geom = geo.FacadeGeometry.from_dict(g.to_dict())
+        cand_geom.shading = geo.ShadingDevice(cand.overhang_depth,
+                                              cand.fin_depth)
+        st.plotly_chart(viz.panel_preview_figure(cand_geom, 0, 0, height=260),
+                        width="stretch")
+
+        st.markdown("**Baseline vs candidate**")
+        cmp_df = pd.DataFrame({
+            "metric": ["overhang (m)", "fin (m)", "shading material (m²)",
+                       "transmitted (kWh/m²)", "mean beam shading (%)"],
+            "baseline": [round(base.overhang_depth, 2),
+                         round(base.fin_depth, 2),
+                         round(base.shading_material_m2, 2),
+                         round(base.transmitted_kwh_m2, 1),
+                         round(base.mean_shading_fraction * 100, 1)],
+            "candidate": [round(cand.overhang_depth, 2),
+                          round(cand.fin_depth, 2),
+                          round(cand.shading_material_m2, 2),
+                          round(cand.transmitted_kwh_m2, 1),
+                          round(cand.mean_shading_fraction * 100, 1)],
+        })
+        st.dataframe(cmp_df, width="stretch", hide_index=True)
+
+        delta = base.transmitted_kwh_m2 - cand.transmitted_kwh_m2
+        st.metric("Transmitted vs baseline", f"{cand.transmitted_kwh_m2:.1f} kWh/m²",
+                  delta=f"{-delta:.1f} kWh/m²", delta_color="inverse")
+
+        st.button("Apply to Design", type="primary", width="stretch",
+                  on_click=_cb_apply_candidate,
+                  args=(cand.overhang_depth, cand.fin_depth))
+        if st.session_state.get("_applied_note"):
+            st.success(st.session_state.pop("_applied_note"))
+
+    st.download_button("Export candidates (CSV)",
+                       pd.DataFrame(rows).to_csv(index=False),
                        file_name="facade_optimization.csv", mime="text/csv")
+
+
+def _cb_apply_candidate(overhang: float, fin: float):
+    """Apply a selected candidate's shading to the authoritative design state.
+
+    Also syncs the sidebar shading widgets so the change is reflected
+    everywhere, and leaves a confirmation note.
+    """
+    _state().apply_shading_from_candidate(overhang, fin)
+    st.session_state["overhang"] = overhang
+    st.session_state["fin"] = fin
+    st.session_state["_applied_note"] = (
+        f"Applied overhang {overhang:.2f} m, fin {fin:.2f} m to the design. "
+        f"Analyze now reflects this geometry.")
 
 
 def _model_disclaimer():
@@ -508,8 +589,7 @@ def _model_disclaimer():
             "- Solar position from **pvlib** using the EPW's latitude, "
             "longitude, elevation and timezone.\n"
             "- Direct, sky-diffuse and ground-reflected components are "
-            "transposed to the vertical plane; direct, diffuse and "
-            "ground-reflected are reported distinctly.\n"
+            "transposed to the vertical plane and reported distinctly.\n"
             "- Overhang/fin shading is a simplified rectangular-shadow model "
             "applied **only to the direct beam**. Diffuse and reflected "
             "components are treated as unshaded (a conservative choice).\n"
@@ -521,9 +601,14 @@ def _model_disclaimer():
         )
 
 
-if mode == "Design":
-    design_mode()
-elif mode == "Analyze":
-    analyze_mode()
-else:
-    optimize_mode()
+def main():
+    mode, weather, epw_content, epw_name = _sidebar()
+    if mode == "Design":
+        design_mode()
+    elif mode == "Analyze":
+        analyze_mode(weather, epw_content, epw_name)
+    else:
+        optimize_mode(weather, epw_content, epw_name)
+
+
+main()
